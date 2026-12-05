@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Metadata Search</title>
+</head>
+<body>
+    <h1>Search study metadata</h1>
+
+    <form method="POST">
+        {% csrf_token %}
+
+        {{ form.as_p }}
+
+        <button type="submit">Search</button>
+    </form>
+</body>
+</html>
