@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Job {{ job.pk }}</title>
+    {% if in_progress %}
+        <meta http-equiv="refresh" content="2">
+    {% endif %}
+</head>
+<body>
+    <h1>Job {{ job.pk }}</h1>
+    <p>Run: {{ job.run.run_accession }}</p>
+    <p>Status: {{ job.status }}</p>
+    <p>Current step: {{ job.current_step }}</p>
+    <p>Attempts: {{ job.attempts }}</p>
+
+    {% if job.error_message %}
+        <p>Error: {{ job.error_message }}</p>
+    {% endif %}
+
+    <h2>Log</h2>
+    <ul>
+        {% for event in job.events.all %}
+            <li>{{ event.created_at }} — {{ event.message }}</li>
+        {% empty %}
+            <li>No events yet.</li>
+        {% endfor %}
+    </ul>
+
+    <h2>Output files</h2>
+    <ul>
+        {% for artifact in job.artifacts.all %}
+            <li>
+                <a href="{% url 'download_artifact' artifact.pk %}">{{ artifact.name }}</a>
+                ({{ artifact.kind }})
+            </li>
+        {% empty %}
+            <li>No output files yet.</li>
+        {% endfor %}
+    </ul>
+
+    <a href="{% url 'metadata_search' %}">Back to search</a>
+</body>
+</html>

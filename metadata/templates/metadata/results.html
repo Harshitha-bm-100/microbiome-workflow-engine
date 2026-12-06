@@ -4,12 +4,51 @@
     <title>Metadata Results</title>
 </head>
 <body>
-    <h1>Metadata results</h1>
+    <h1>{{ study.study_accession }}</h1>
 
-    <pre>{{ metadata }}</pre>
+    {% if from_database %}
+        <p>Loaded from the database. ENA was not called.</p>
+    {% else %}
+        <p>Fetched from ENA and saved.</p>
+    {% endif %}
 
-    <a href="{% url 'metadata_search' %}">
-        Search another study
-    </a>
+    {% for experiment in study.experiments.all %}
+        <h2>{{ experiment.experiment_accession }}</h2>
+        <p>
+            Sample {{ experiment.sample.sample_accession }}
+            {% if experiment.sample.scientific_name %}
+                ({{ experiment.sample.scientific_name }})
+            {% endif %}
+        </p>
+        <p>
+            {{ experiment.library_strategy }}
+            {{ experiment.layout }}
+            {{ experiment.platform }}
+            {{ experiment.instrument }}
+        </p>
+        <ul>
+            {% for run in experiment.runs.all %}
+                <li>
+                    {{ run.run_accession }}:
+                    {{ run.read_count }} reads,
+                    {{ run.base_count }} bases
+                    {% for job in run.jobs.all %}
+                        {% if forloop.first %}
+                            <a href="{% url 'job_detail' job.pk %}">View job ({{ job.status }})</a>
+                        {% endif %}
+                    {% empty %}
+                        <form method="post" action="{% url 'start_job' run.run_accession %}">
+                            {% csrf_token %}
+                            <button type="submit">Start workflow</button>
+                        </form>
+                    {% endfor %}
+                </li>
+            {% endfor %}
+        </ul>
+    {% empty %}
+        <p>No experiments are stored for this study.</p>
+    {% endfor %}
+
+    <a href="{% url 'metadata_search' %}">Search another study</a>
 </body>
 </html>

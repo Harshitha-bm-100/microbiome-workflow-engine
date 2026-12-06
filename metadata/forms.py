@@ -1,13 +1,11 @@
-from django import forms 
-from django.forms import ModelForm
-from .models import Study
+from django import forms
 
-class studyForm(ModelForm):
-    class Meta:
-        model = Study
-        fields = ["study_accession"]
 
-    
+class studyForm(forms.Form):
+    # A plain form, not a ModelForm. ModelForm would reject an accession
+    # that is already saved, and searching again is supposed to reuse that row.
+    study_accession = forms.CharField(max_length=30, label="Study accession")
+
     #validate text
     def clean_study_accession(self):
         study_id = self.cleaned_data["study_accession"].strip().upper()
