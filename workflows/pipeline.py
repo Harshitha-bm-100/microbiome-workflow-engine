@@ -14,7 +14,7 @@ from pathlib import Path
 
 import requests
 from django.conf import settings
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.db.models import F
 from django.utils import timezone
 
@@ -26,24 +26,62 @@ from .downloads import (
     filename_from_url,
     load_fastq_sources,
 )
-from .models import Artifact, JobEvent, WorkflowJob
+from .models import OPEN_JOB_STATUSES, Artifact, JobEvent, WorkflowJob
 
 
-def enqueue_run(run):
-    """Queue a job for this run, or return the one that already exists."""
-    key = f"run:{run.run_accession}"
-    with transaction.atomic():
-        job, created = WorkflowJob.objects.get_or_create(
-            idempotency_key=key,
-            defaults={
-                "run": run,
-                "status": WorkflowJob.Status.QUEUED,
-                "current_step": "Queued",
-            },
-        )
-        if created:
-            JobEvent.objects.create(job=job, message="Job queued.")
-    return job
+class RetryNotAllowed(Exception):
+    """The job is not failed, so it cannot be retried."""
+
+
+def enqueue_run(run, idempotency_key=None):
+    """Queue a job, or return the one this request already created.
+
+    The same idempotency key always returns the existing job. A different key
+    still returns the existing job when that run already has an active or
+    completed job. The check and insert share one transaction. Unique indexes
+    reject a race that gets past the check.
+    """
+    key = (idempotency_key or f"run:{run.run_accession}").strip()
+    try:
+        with transaction.atomic():
+            return _enqueue_in_transaction(run, key)
+    except IntegrityError:
+        existing = WorkflowJob.objects.filter(idempotency_key=key).first()
+        if existing is not None:
+            return existing, False
+        match = _matching_job(run)
+        if match is not None:
+            return match, False
+        raise
+
+
+def retry_job(job):
+    """Queue a failed job again. The worker repeats only the failed steps."""
+    try:
+        with transaction.atomic():
+            current = WorkflowJob.objects.get(pk=job.pk)
+            if current.status != WorkflowJob.Status.FAILED:
+                raise RetryNotAllowed("Only a failed job can be retried.")
+            if _matching_job(current.run) is not None:
+                raise RetryNotAllowed("Another job for this run is already active or completed.")
+            current.status = WorkflowJob.Status.QUEUED
+            current.current_step = "Queued"
+            current.error_message = ""
+            current.finished_at = None
+            current.save(update_fields=[
+                "status",
+                "current_step",
+                "error_message",
+                "finished_at",
+                "updated_at",
+            ])
+            JobEvent.objects.create(
+                job=current,
+                message="Retry queued. Cached metadata and verified FASTQ files will be reused.",
+            )
+    except IntegrityError:
+        raise RetryNotAllowed("Another job for this run is already active or completed.")
+    return current
 
 
 def process_next_job():
@@ -56,25 +94,39 @@ def process_next_job():
 
 
 def run_job(job):
-    """Move a claimed job through the remaining steps."""
+    """Move a claimed job through the steps that are not already done.
+
+    A retry keeps metadata already stored on the run, and keeps a FASTQ file
+    that was saved after its MD5 matched. QC and taxonomy run only if their
+    report file is missing.
+    """
     try:
-        add_event(job, "Fetching FASTQ location.")
-        sources = load_fastq_sources(job.run)
-        names = ", ".join(
-            filename_from_url(url, index)
-            for index, (url, _md5) in enumerate(sources, start=1)
-        )
-        add_event(job, f"Found {len(sources)} FASTQ file(s): {names}.")
+        verified = _reusable_fastq(job)
+        if verified:
+            add_event(job, "Reusing FASTQ files that already passed MD5 validation.")
+        else:
+            add_event(job, "Fetching FASTQ location.")
+            sources = load_fastq_sources(job.run)
+            names = ", ".join(
+                filename_from_url(url, index)
+                for index, (url, _md5) in enumerate(sources, start=1)
+            )
+            add_event(job, f"Found {len(sources)} FASTQ file(s): {names}.")
+            verified = []
+            for index, (url, expected_md5) in enumerate(sources, start=1):
+                verified.append(_download_and_validate(job, url, expected_md5, index))
 
-        verified = []
-        for index, (url, expected_md5) in enumerate(sources, start=1):
-            verified.append(_download_and_validate(job, url, expected_md5, index))
+        if _reusable_report(job, Artifact.Kind.QC):
+            add_event(job, "Reusing QC report.")
+        else:
+            _set_step(job, WorkflowJob.Status.QC, "Running QC", "Running QC.")
+            _run_tool(job, "qc_fastq.py", "qc_report.txt", Artifact.Kind.QC, verified)
 
-        _set_step(job, WorkflowJob.Status.QC, "Running QC", "Running QC.")
-        _run_tool(job, "qc_fastq.py", "qc_report.txt", Artifact.Kind.QC, verified)
-
-        _set_step(job, WorkflowJob.Status.TAXONOMY, "Running taxonomy", "Running taxonomy.")
-        _run_tool(job, "taxonomy.py", "taxonomy_report.txt", Artifact.Kind.TAXONOMY, verified)
+        if _reusable_report(job, Artifact.Kind.TAXONOMY):
+            add_event(job, "Reusing taxonomy report.")
+        else:
+            _set_step(job, WorkflowJob.Status.TAXONOMY, "Running taxonomy", "Running taxonomy.")
+            _run_tool(job, "taxonomy.py", "taxonomy_report.txt", Artifact.Kind.TAXONOMY, verified)
 
         job.status = WorkflowJob.Status.COMPLETED
         job.current_step = "Completed"
@@ -107,9 +159,10 @@ def _claim_next_job():
             status=WorkflowJob.Status.QUEUED,
         ).update(
             status=WorkflowJob.Status.FETCHING_METADATA,
-            current_step="Fetching FASTQ metadata",
+            current_step="Starting",
             attempts=F("attempts") + 1,
-            started_at=now,
+            # Keep the original start time when this is a retry.
+            started_at=job.started_at or now,
         )
     if updated != 1:
         return None
@@ -208,6 +261,58 @@ def _mark_failed(job, exc):
     job.finished_at = timezone.now()
     job.save()
     add_event(job, f"Job failed: {job.error_message}")
+
+
+def _enqueue_in_transaction(run, key):
+    existing = WorkflowJob.objects.filter(idempotency_key=key).first()
+    if existing is not None:
+        return existing, False
+    open_job = _matching_job(run)
+    if open_job is not None:
+        return open_job, False
+    job = WorkflowJob.objects.create(
+        run=run,
+        idempotency_key=key,
+        status=WorkflowJob.Status.QUEUED,
+        current_step="Queued",
+    )
+    JobEvent.objects.create(job=job, message="Job queued.")
+    return job, True
+
+
+def _matching_job(run):
+    """Return an active or completed job for this run, if one exists."""
+    return (
+        WorkflowJob.objects.filter(run=run, status__in=OPEN_JOB_STATUSES)
+        .order_by("created_at")
+        .first()
+    )
+
+
+def _reusable_fastq(job):
+    artifacts = list(job.artifacts.filter(kind=Artifact.Kind.FASTQ))
+    if not artifacts:
+        return []
+    paths = []
+    for artifact in artifacts:
+        path = Path(artifact.path)
+        if not path.is_file():
+            add_event(job, f"{artifact.name} is missing, so the FASTQ files will be downloaded again.")
+            job.artifacts.filter(kind=Artifact.Kind.FASTQ).delete()
+            return []
+        paths.append(path)
+    return paths
+
+
+def _reusable_report(job, kind):
+    artifact = job.artifacts.filter(kind=kind).first()
+    if artifact is None:
+        return False
+    if Path(artifact.path).is_file():
+        return True
+    add_event(job, f"{artifact.name} is missing and will be created again.")
+    artifact.delete()
+    return False
 
 
 def _job_dir(job):

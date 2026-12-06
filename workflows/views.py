@@ -16,7 +16,7 @@ def start_job(request, run_accession):
     if request.method != "POST":
         return HttpResponseNotAllowed(["POST"])
 
-    job = enqueue_run(run)
+    job, _created = enqueue_run(run)
     return redirect("job_detail", job_id=job.pk)
 
 
@@ -35,12 +35,18 @@ def job_detail(request, job_id):
     })
 
 
-def download_artifact(request, artifact_id):
-    artifact = get_object_or_404(Artifact, pk=artifact_id)
+def artifact_file(artifact):
+    """Return the output file, or None if it is missing or outside the data directory."""
     path = Path(artifact.path).resolve()
     root = Path(settings.DATA_DIR).resolve()
-    if root not in path.parents:
-        raise Http404
-    if not path.is_file():
+    if root not in path.parents or not path.is_file():
+        return None
+    return path
+
+
+def download_artifact(request, artifact_id):
+    artifact = get_object_or_404(Artifact, pk=artifact_id)
+    path = artifact_file(artifact)
+    if path is None:
         raise Http404
     return FileResponse(path.open("rb"), as_attachment=True, filename=artifact.name)

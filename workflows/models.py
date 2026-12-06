@@ -1,6 +1,20 @@
 from django.db import models
+from django.db.models import Q
 
 from metadata.models import Run
+
+# A run may have only one job in these states. A failed job is not included,
+# so it can be retried or replaced. The database constraint backs up the check
+# in enqueue_run().
+OPEN_JOB_STATUSES = [
+    "queued",
+    "fetching_metadata",
+    "downloading",
+    "validating",
+    "qc",
+    "taxonomy",
+    "completed",
+]
 
 
 class WorkflowJob(models.Model):
@@ -34,6 +48,13 @@ class WorkflowJob(models.Model):
 
     class Meta:
         ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["run"],
+                condition=Q(status__in=OPEN_JOB_STATUSES),
+                name="one_active_or_completed_job_per_run",
+            ),
+        ]
 
     def __str__(self):
         return f"{self.run.run_accession} ({self.status})"
