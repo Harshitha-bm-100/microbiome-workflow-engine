@@ -19,17 +19,24 @@ From the project directory:
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
+python manage.py migrate
 ```
 
-One command applies migrations, starts the worker, and starts the site:
+Open two terminals, with the virtualenv active in both.
 
 ```bash
-./scripts/start.sh
+# terminal 1 — the site
+python manage.py runserver
 ```
 
-Then open http://127.0.0.1:8000/.
+```bash
+# terminal 2 — background downloads, QC, and taxonomy
+python manage.py run_worker
+```
 
-The site and the worker are separate processes. Searching and starting a job do not wait for the download. The worker takes the oldest queued job and runs one job at a time.
+Then open http://127.0.0.1:8000/. Stop each process with Ctrl+C.
+
+Searching and starting a job do not wait for the download. The worker takes the oldest queued job and runs one job at a time. A workflow stays `queued` until the worker is running.
 
 To create an API user:
 
@@ -103,7 +110,7 @@ The search form is not a model form. A model form would reject an accession that
 
 ### The worker
 
-`metadata/management/commands/run_worker.py` polls the queue. `scripts/start.sh` starts it before `runserver`. `workflows/pipeline.py` moves a claimed job through:
+`metadata/management/commands/run_worker.py` polls the queue. Run it in a second terminal beside `runserver`. `workflows/pipeline.py` moves a claimed job through:
 
 `queued` → `fetching_metadata` → `downloading` → `validating` → `qc` → `taxonomy` → `completed`
 
@@ -171,7 +178,6 @@ workflows/models.py       WorkflowJob, JobEvent, Artifact
 workflows/pipeline.py     queue, duplicate check, retry, QC, taxonomy
 workflows/downloads.py    stream a FASTQ file and check its MD5
 workflows/api.py          authenticated REST endpoints
-scripts/start.sh          migrate, start the worker, start the site
 scripts/qc_fastq.py       read and base counts
 scripts/taxonomy.py       prototype signature scan
 data/                     downloaded FASTQ files and reports (gitignored)
