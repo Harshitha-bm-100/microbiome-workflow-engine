@@ -7,6 +7,7 @@ class studyForm(forms.Form):
     study_accession = forms.CharField(max_length=30, label="Study accession")
 
     #validate text
+    #field-specific cleaning method that Django calls during validation to normalize and validate the accession along with parent class validation.
     def clean_study_accession(self):
         study_id = self.cleaned_data["study_accession"].strip().upper()
 

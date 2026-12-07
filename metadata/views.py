@@ -9,7 +9,7 @@ def metadata_search(request):
     """Search by study accession. Reuse the database before calling ENA."""
     if request.method == "POST":
         form = studyForm(request.POST)
-        if form.is_valid():
+        if form.is_valid(): #creates cleaned_data dictionary with validated data.
             study_accession = form.cleaned_data["study_accession"]
             try:
                 study, from_database = get_or_fetch_study(study_accession)
